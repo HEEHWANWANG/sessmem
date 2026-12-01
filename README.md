@@ -1,6 +1,6 @@
 # sessmem
 
-Claude Code 세션에서 한 일을 자동으로 요약해 두고, 같은 프로젝트의 다음 세션을 시작할 때 넣어 주는 작은 도구다.
+Claude Code 세션에서 한 일을 자동으로 요약해 두고, 같은 프로젝트의 다음 세션이나 압축 뒤의 같은 세션에 넣어 주는 작은 도구다.
 세션이 끝나거나 대화가 압축될 때 그 세션의 기록을 몇 줄로 요약해 파일로 남긴다. 다음 세션은 지난 세션들이
 무엇을 했고 무엇이 남았는지 알고 시작한다.
 
@@ -68,11 +68,15 @@ claude-mem 과 다른 점:
 
 ## 동작
 
+두 가지 일을 한다. **세션 일지**는 새 세션으로 넘어갈 때 지난 일을 이어 주고, **인계 메모**는 한 세션이 길어져
+압축될 때 압축 요약에서 흐려지기 쉬운 규칙 · 결정 · 진행 중 작업 · 경로를 붙잡아 둔다.
+
 | 시점 | 훅 | 하는 일 |
 | --- | --- | --- |
-| 세션 시작 | SessionStart | ① 15분 넘게 멈춘 지난 세션 중 요약 안 된 것을 백그라운드로 요약(강제 종료 대비) ② 최근 요약 최대 8개 · 8,000자를 컨텍스트에 넣음 |
-| 자동 압축 직전 | PreCompact | 그때까지의 새 부분을 백그라운드로 요약 |
-| 세션 종료 | SessionEnd | 남은 부분을 백그라운드로 요약 |
+| 세션 시작 | SessionStart | ① 15분 넘게 멈춘 지난 세션 중 요약 안 된 것을 백그라운드로 요약(강제 종료 대비) ② 고정 규칙(`rules.md`), 이 세션의 인계 메모(압축 뒤 · resume 때), 최근 일지 최대 8개 · 8,000자를 컨텍스트에 넣음 |
+| 자동 압축 직전 | PreCompact | 백그라운드로 ① 세션 전체에서 구조화된 인계 메모(규칙 · 결정 · 진행 중 작업 · 경로 · 수치 · 대기 중 질문 · 다음 할 일) ② 새 부분의 일지 요약 |
+| 프롬프트 제출 | UserPromptSubmit | 압축 뒤 다시 시작할 때 인계 메모가 아직 안 만들어졌으면, 만들어진 다음 첫 프롬프트에 붙여 넣음(최대 30분 기다림) |
+| 세션 종료 | SessionEnd | 남은 부분을 백그라운드로 일지 요약 |
 
 - **요약 입력:** Claude Code 세션 기록(`~/.claude/projects/<프로젝트>/<세션>.jsonl`)에서 사용자 · 어시스턴트 글과
   도구 호출 요약(명령, 파일 경로, 오류)만 뽑는다. 압축 요약문, 슬래시 명령 출력, 서브에이전트 기록은 뺀다.
@@ -80,8 +84,11 @@ claude-mem 과 다른 점:
   바뀐 파일과 잡 · 남은 일). `/tmp` 에서 돌려 프로젝트 훅이 다시 돌지 않고, 요약 세션 자체는 저장되지 않는다.
 - **이어 쓰기:** 세션마다 어디까지 요약했는지 기억해 새 부분만 요약한다(resume 하면 부분 2, 3 …).
 - **가리기:** 참가자 ID 형식(`sub-…`, `NDAR…`, ADNI `###_S_####`)과 토큰 · 키 형식은 요약 전후로 `[ID]` · `[SECRET]` 로 바꾼다.
-- **저장:** `~/.claude/sessmem/projects/<프로젝트 경로>/` 아래 `summaries/*.md`, `state/`, `logs/sessmem.log`.
-- 처음 켠 시각(`state/installed_at`) 이전의 세션은 요약하지 않는다.
+- **저장:** `~/.claude/sessmem/projects/<프로젝트 경로>/`(또는 작업 이름표가 있으면 `tracks/<이름>/`) 아래
+  `summaries/*.md`(일지), `handoff/<세션 ID>.md`(인계 메모), `rules.md`(고정 규칙), `state/`, `logs/sessmem.log`.
+- **세션과 저장소 연결:** 세션 ID 가 처음 쓴 저장소를 `~/.claude/sessmem/sessions/<세션 ID>` 에 적어 둔다.
+  resume · 압축 · 강제 종료 뒤 정리 모두 이 연결을 따른다(resume 과 압축은 세션 ID 가 그대로이고, 새 세션은 새 ID 다).
+- 처음 쓴 시각(`~/.claude/sessmem/installed_at`) 이전의 세션은 요약하지 않는다.
 - 훅은 실패해도 세션을 막지 않는다(오류는 로그에만).
 
 ## 설치
@@ -98,11 +105,31 @@ chmod 750 ~/.claude/sessmem/sessmem.py
 
 ```json
 "hooks": {
-  "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook SessionStart", "timeout": 20}]}],
-  "PreCompact":   [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook PreCompact", "timeout": 20}]}],
-  "SessionEnd":   [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook SessionEnd", "timeout": 20}]}]
+  "SessionStart":     [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook SessionStart", "timeout": 20}]}],
+  "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook UserPromptSubmit", "timeout": 20}]}],
+  "PreCompact":       [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook PreCompact", "timeout": 20}]}],
+  "SessionEnd":       [{"hooks": [{"type": "command", "command": "/usr/bin/python3 $HOME/.claude/sessmem/sessmem.py hook SessionEnd", "timeout": 20}]}]
 }
 ```
+
+## 같은 폴더에서 여러 작업을 할 때: 작업 이름표
+
+두 작업의 세션을 같은 폴더에서 열면 일지가 섞인다. 세션을 열 때 이름표를 붙이면 작업별로 따로 쌓인다.
+
+```bash
+SESSMEM_TRACK=bci claude              # 새 세션
+SESSMEM_TRACK=fmfc claude --resume    # 이어 열기
+```
+
+- 이름표가 있는 세션은 `tracks/<이름>/` 에, 없는 세션은 폴더 기준 저장소에 쌓인다.
+- 한 번 연결된 세션은 나중에 이름표 없이 resume 해도 원래 저장소를 쓴다.
+- 이름표 없는 지난 세션은 이름표 저장소의 정리 대상이 되지 않는다. 이미 연 세션을 특정 이름표로 보내려면
+  `~/.claude/sessmem/sessions/<세션 ID>` 에 저장소 경로(`…/tracks/<이름>`)를 적는다.
+
+## 고정 규칙
+
+저장소의 `rules.md` 에 적은 내용은 세션 시작 때마다, 그리고 압축 뒤 인계 메모와 함께 다시 넣는다.
+압축 뒤에 잊기 쉬운 규칙(답하는 언어, 시간대 등)을 짧게 적는다.
 
 - 끄기: 그 프로젝트 설정에서 `hooks` 항목을 지운다.
 - 기록 지우기: `~/.claude/sessmem/projects/<프로젝트 경로>/` 를 지운다.
@@ -115,6 +142,7 @@ chmod 750 ~/.claude/sessmem/sessmem.py
 | `SESSMEM_MODEL` | `haiku` | 요약 모델 |
 | `SESSMEM_IDLE_MIN` | `15` | 이 시간(분) 넘게 멈춘 지난 세션을 끝난 것으로 보고 요약 |
 | `SESSMEM_CLAUDE` | `which claude` | `claude` 실행 파일 경로 |
+| `SESSMEM_TRACK` | 없음 | 작업 이름표 |
 
 ## 운영 규칙
 
@@ -132,3 +160,6 @@ chmod 750 ~/.claude/sessmem/sessmem.py
 | resume | 새 부분만 부분 2 로 요약 |
 | 자동 압축(/compact) | PreCompact 훅 실행 확인, 압축 요약문은 다시 요약하지 않음 |
 | 켜지 않은 폴더의 세션 | 아무것도 하지 않음 |
+| 작업 이름표 | 이름표 세션은 `tracks/<이름>` 에만 쌓이고, 같은 폴더의 이름표 없는 세션 정리에 끌려오지 않음 |
+| 압축 인계 메모 | 규칙(답하는 언어) · 결정(시드) · 실행 중 잡(ID · 노드 · 예상 완료) · 출력 경로를 그대로 담음 |
+| 압축 뒤 재시작 | 인계 메모가 준비돼 있으면 세션 시작 때, 아직이면 다음 프롬프트에 넣음 |
